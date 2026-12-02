@@ -277,4 +277,50 @@ def test_word_field_codes_that_load_files_are_blanked(tmp_path, out):
         )
     with zipfile.ZipFile(sealed_copy(docx, out, allow_ooxml=True)) as z:
         body = z.read("word/document.xml").decode()
-    assert "example.com" not in body and "secret" not in body and "PAGE" in body
+    assert "example.com" not in body and "secret" not in body
+
+
+def test_a_field_code_split_across_runs_is_still_caught(tmp_path, out):
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    docx = tmp_path / "s.docx"
+    with zipfile.ZipFile(docx, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr(
+            "word/document.xml",
+            f'<w:document xmlns:w="{w}"><w:r><w:instrText> INCLUDE</w:instrText></w:r>'
+            '<w:r><w:instrText>PICTURE "http://example.com/a.png" </w:instrText></w:r></w:document>',
+        )
+    with zipfile.ZipFile(sealed_copy(docx, out, allow_ooxml=True)) as z:
+        assert "example.com" not in z.read("word/document.xml").decode()
+
+
+def test_harmless_field_codes_are_left_alone(tmp_path, out):
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    docx = tmp_path / "p.docx"
+    with zipfile.ZipFile(docx, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr(
+            "word/document.xml",
+            f'<w:document xmlns:w="{w}"><w:instrText> PAGE </w:instrText></w:document>',
+        )
+    with zipfile.ZipFile(sealed_copy(docx, out, allow_ooxml=True)) as z:
+        assert "PAGE" in z.read("word/document.xml").decode()
+
+
+def test_references_into_other_files_are_dropped_wherever_they_sit(deck, out):
+    from odforge.untrusted import sealed_copy as seal
+
+    table = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+    _with_member(
+        deck,
+        "Object 3/content.xml",
+        f'<r xmlns:table="{table}">'
+        "<table:n table:cell-range-address=\"'file:///etc/passwd'#$Sheet1.A1\"/>"
+        '<table:c table:formula="oooc:=[.A1]"/>'
+        '<table:c table:formula="of:=SUM([.A1:.A3])" table:base-cell-address="$S.$A$1"/>'
+        "</r>",
+    )
+    with zipfile.ZipFile(seal(deck, out)) as z:
+        part = z.read("Object 3/content.xml").decode()
+    assert "passwd" not in part and "oooc:" not in part
+    assert "of:=SUM" in part and "base-cell-address" in part

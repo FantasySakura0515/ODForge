@@ -71,9 +71,8 @@ _FORMULA_NAMES = ("formula", "expression", "condition")
 _XML_BASE = "{http://www.w3.org/XML/1998/namespace}base"
 _BINARY_DATA = f"{{{_OFFICE}}}binary-data"
 # Word field codes that load another file or talk to another program.
-_OUTSIDE_FIELD = re.compile(
-    r"\b(INCLUDEPICTURE|INCLUDETEXT|IMPORT|LINK|DDE|DDEAUTO)\b", re.IGNORECASE
-)
+# No word boundaries: it is matched against instructions joined without spaces.
+_OUTSIDE_FIELD = re.compile(r"INCLUDEPICTURE|INCLUDETEXT|IMPORT|LINK|DDE", re.IGNORECASE)
 # A formula that reaches out: web and DDE functions, or a reference into another
 # file ('file:///…'#Sheet.A1). The cell keeps its stored value without it.
 _OUTSIDE_FORMULA = re.compile(
@@ -210,7 +209,15 @@ def _seal_xml(data: bytes, base: str, members: Set[str]) -> bytes:
                 changed = True
             continue
         for name, value in list(element.attrib.items()):
-            if _local(name) in _FORMULA_NAMES and _OUTSIDE_FORMULA.search(value):
+            local = _local(name)
+            if local == "formula" and not value.lstrip().lower().startswith(("of:", "=")):
+                # Older formula grammars spell an outside reference differently;
+                # only the one this code can read is let through.
+                del element.attrib[name]
+                changed = True
+            elif (
+                local in _FORMULA_NAMES or local.endswith(("-address", "-range", "-ranges"))
+            ) and _OUTSIDE_FORMULA.search(value):
                 del element.attrib[name]
                 changed = True
         if element.get(_XML_BASE) is not None:
@@ -271,19 +278,35 @@ def _serialise(root: etree._Element, original: bytes, changed: bool) -> bytes:
 
 
 def _seal_ooxml_part(data: bytes) -> bytes:
-    """Blank Word field codes that would load a file or call another program."""
+    """Blank Word field codes that would load a file or call another program.
+
+    A field's instruction can be split across any number of runs ("INCLUDE" +
+    "PICTURE"), so the instructions of the whole part are read as one string
+    with the whitespace taken out. If a loading keyword shows up anywhere in
+    it, every instruction in the part is blanked: fields then show the result
+    the file already stores, which is all a render needs.
+    """
     root = safe_fromstring(data)
+    instructions = [
+        el for el in root.iter() if isinstance(el.tag, str) and _local(el.tag) == "instrtext"
+    ]
+    simple = [
+        (el, name)
+        for el in root.iter()
+        if isinstance(el.tag, str)
+        for name in el.attrib
+        if _local(name) == "instr"
+    ]
+    combined = "".join(el.text or "" for el in instructions) + "".join(
+        el.get(name, "") for el, name in simple
+    )
     changed = False
-    for element in root.iter():
-        if not isinstance(element.tag, str):
-            continue
-        if _local(element.tag) == "instrtext" and _OUTSIDE_FIELD.search(element.text or ""):
-            element.text = ""
-            changed = True
-        for name, value in list(element.attrib.items()):
-            if _local(name) == "instr" and _OUTSIDE_FIELD.search(value):
-                element.set(name, "")
-                changed = True
+    if _OUTSIDE_FIELD.search(re.sub(r"\s+", "", combined)):
+        for el in instructions:
+            el.text = ""
+        for el, name in simple:
+            el.set(name, "")
+        changed = True
     return _serialise(root, data, changed)
 
 
