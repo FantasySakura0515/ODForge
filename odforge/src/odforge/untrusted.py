@@ -66,10 +66,19 @@ _DDE = {
     f"{{{_TABLE}}}dde-links",
     f"{{{_TABLE}}}dde-link",
 }
-_FORMULA = f"{{{_TABLE}}}formula"
+# Attributes that hold something LibreOffice evaluates.
+_FORMULA_NAMES = ("formula", "expression", "condition")
+_XML_BASE = "{http://www.w3.org/XML/1998/namespace}base"
+_BINARY_DATA = f"{{{_OFFICE}}}binary-data"
+# Word field codes that load another file or talk to another program.
+_OUTSIDE_FIELD = re.compile(
+    r"\b(INCLUDEPICTURE|INCLUDETEXT|IMPORT|LINK|DDE|DDEAUTO)\b", re.IGNORECASE
+)
 # A formula that reaches out: web and DDE functions, or a reference into another
 # file ('file:///…'#Sheet.A1). The cell keeps its stored value without it.
-_OUTSIDE_FORMULA = re.compile(r"WEBSERVICE|FILTERXML|\bDDE\s*\(|'[^']*'\s*#|://", re.IGNORECASE)
+_OUTSIDE_FORMULA = re.compile(
+    r"WEBSERVICE|FILTERXML|\bDDE\s*\(|\bINDIRECT\s*\(|'[^']*'\s*#|://", re.IGNORECASE
+)
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
 # In SVG styles: url(#gradient) stays, url(anything else) goes. @import too.
 _CSS_URL = re.compile(r"url\(\s*(['\"]?)(?!#)[^)]*\1\s*\)", re.IGNORECASE)
@@ -81,6 +90,15 @@ _INLINE_RASTER = re.compile(
 _PNG, _JPEG, _GIF = b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", (b"GIF87a", b"GIF89a")
 _FONT_MAGIC = (b"OTTO", b"\x00\x01\x00\x00", b"true", b"ttcf", b"wOFF", b"wOF2")
 _BINARY_MAGIC = (_PNG, _JPEG, *_GIF, *_FONT_MAGIC)
+
+
+def _is_raster_base64(text: str) -> bool:
+    """Whether base64 ``text`` (as in ``office:binary-data``) decodes to plain pixels."""
+    try:
+        head = base64.b64decode(re.sub(r"\s+", "", text)[:64], validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    return head.startswith((_PNG, _JPEG, *_GIF)) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
 
 
 def _is_inline_raster(value: str) -> bool:
@@ -191,9 +209,22 @@ def _seal_xml(data: bytes, base: str, members: Set[str]) -> bytes:
                 parent.remove(element)
                 changed = True
             continue
-        if element.get(_FORMULA) and _OUTSIDE_FORMULA.search(element.get(_FORMULA)):
-            del element.attrib[_FORMULA]
+        for name, value in list(element.attrib.items()):
+            if _local(name) in _FORMULA_NAMES and _OUTSIDE_FORMULA.search(value):
+                del element.attrib[name]
+                changed = True
+        if element.get(_XML_BASE) is not None:
+            # Would re-point every relative target below it somewhere else.
+            del element.attrib[_XML_BASE]
             changed = True
+        if element.tag == _BINARY_DATA and not _is_raster_base64(element.text or ""):
+            # Inline content that is not plain pixels (an SVG, an OLE object)
+            # is a document of its own that nothing here has read.
+            parent = element.getparent()
+            if parent is not None:
+                parent.remove(element)
+                changed = True
+            continue
         if element.tag not in _CLICK_ONLY:
             for name, value in list(element.attrib.items()):
                 if _is_target_attribute(name) and not _stays_inside(value, base, members):
@@ -221,7 +252,39 @@ def _seal_xml(data: bytes, base: str, members: Set[str]) -> bytes:
         ):
             element.text = "0"
             changed = True
-    return etree.tostring(root, xml_declaration=True, encoding="UTF-8") if changed else data
+    return _serialise(root, data, changed)
+
+
+def _serialise(root: etree._Element, original: bytes, changed: bool) -> bytes:
+    """The original bytes when nothing changed — unless they carry a DTD.
+
+    A DOCTYPE can declare entities this parser refused to expand and another
+    parser might not, so it never travels: the tree is written out without it.
+    Entity references left in the tree then name nothing, which is a load error
+    rather than a file read.
+    """
+    info = root.getroottree().docinfo
+    if not changed and not info.doctype and not info.internalDTD and not info.externalDTD:
+        return original
+    body = etree.tostring(root, encoding="UTF-8", with_tail=False, doctype="")
+    return b"<?xml version='1.0' encoding='UTF-8'?>\n" + body.lstrip()
+
+
+def _seal_ooxml_part(data: bytes) -> bytes:
+    """Blank Word field codes that would load a file or call another program."""
+    root = safe_fromstring(data)
+    changed = False
+    for element in root.iter():
+        if not isinstance(element.tag, str):
+            continue
+        if _local(element.tag) == "instrtext" and _OUTSIDE_FIELD.search(element.text or ""):
+            element.text = ""
+            changed = True
+        for name, value in list(element.attrib.items()):
+            if _local(name) == "instr" and _OUTSIDE_FIELD.search(value):
+                element.set(name, "")
+                changed = True
+    return _serialise(root, data, changed)
 
 
 def _seal_rels(data: bytes) -> bytes:
@@ -245,7 +308,7 @@ def _seal_rels(data: bytes) -> bytes:
             if parent is not None:
                 parent.remove(rel)
                 changed = True
-    return etree.tostring(root, xml_declaration=True, encoding="UTF-8") if changed else data
+    return _serialise(root, data, changed)
 
 
 def _looks_like_xml(name: str, data: bytes) -> bool:
@@ -320,6 +383,8 @@ def sealed_copy(path: Path, outdir: Path, *, allow_ooxml: bool = False) -> Path:
                     if kind == "ooxml" and not info.filename.lower().endswith(".svg"):
                         if info.filename.lower().endswith(".rels"):
                             data = _seal_rels(data)
+                        else:
+                            data = _seal_ooxml_part(data)
                     else:
                         data = _seal_xml(data, posixpath.dirname(info.filename), members)
                 except etree.XMLSyntaxError as exc:
