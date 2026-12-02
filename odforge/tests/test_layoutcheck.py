@@ -203,7 +203,7 @@ def test_a_too_wide_table_in_a_text_document(tmp_path, sample_text_doc):
         "</tr></table><p>正常段落。</p></body></html>",
         encoding="utf-8",
     )
-    run_soffice_convert(find_soffice(), html, "odt:writer8", tmp_path)
+    run_soffice_convert(find_soffice(), html, "odt:writer8", tmp_path, trusted=True)
     report = check_layout(tmp_path / "wide.odt", find_soffice())
     assert report.status == "overflow"
     assert "AAAA" in report.findings[0].excerpt

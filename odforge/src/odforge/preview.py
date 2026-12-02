@@ -14,6 +14,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path
 
 # `pymupdf`, never the legacy `fitz` alias: importing `fitz` makes PyMuPDF print
@@ -54,6 +55,9 @@ def convert_to_pdf(odf_path: Path, outdir: Path) -> Path:
             f"soffice timed out after {_SOFFICE_TIMEOUT}s converting "
             f"{odf_path.name} to pdf"
         ) from exc
+    except (ValueError, zipfile.BadZipFile) as exc:
+        # Not a package that can be sealed against outside links; never rendered.
+        raise RuntimeError(f"cannot render {odf_path.name}: {exc}") from exc
 
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()

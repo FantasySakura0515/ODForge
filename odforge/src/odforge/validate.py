@@ -194,7 +194,9 @@ def _build_soffice_cmd(
         fmt,
         "--outdir",
         str(outdir),
-        str(src),
+        # Absolute, so a file named like an option ("-env:…", "--accept=…") is
+        # always read as a path.
+        str(Path(src).resolve()),
     ]
 
 
@@ -204,6 +206,8 @@ def run_soffice_convert(
     fmt: str,
     outdir: Path,
     timeout: int = _SOFFICE_TIMEOUT,
+    *,
+    trusted: bool = False,
 ) -> subprocess.CompletedProcess:
     """Convert ``src`` to ``fmt`` in ``outdir`` via an isolated soffice profile.
 
@@ -211,9 +215,23 @@ def run_soffice_convert(
     codebase. Creates a throwaway profile directory, passes it as
     ``-env:UserInstallation``, captures stdout/stderr and cleans the profile up.
     Raises :class:`subprocess.TimeoutExpired` on timeout (callers handle it).
+
+    The file handed to LibreOffice is a copy with its outside links removed
+    (:func:`odforge.untrusted.sealed_copy`): a document someone points the tool
+    at must not be able to pull local files into the output or call out while
+    it is rendered. Only ODF and OOXML packages can be sealed; anything else
+    raises ``ValueError`` / ``zipfile.BadZipFile``, whatever its name says.
+    ``trusted=True`` converts a file as it is — for input this code wrote.
     """
+    from .untrusted import sealed_copy
+
     profile_dir = Path(tempfile.mkdtemp(prefix="odforge-soffice-profile-"))
+    sealed_dir: Path | None = None
     try:
+        if not trusted:
+            # Same file name, so the output is named as the caller expects.
+            sealed_dir = Path(tempfile.mkdtemp(prefix="odforge-sealed-"))
+            src = sealed_copy(Path(src), sealed_dir, allow_ooxml=True)
         return subprocess.run(
             _build_soffice_cmd(soffice, src, fmt, outdir, profile_dir),
             # stdin must NOT be inherited: under an MCP/stdio host the parent's
@@ -228,6 +246,8 @@ def run_soffice_convert(
         )
     finally:
         shutil.rmtree(profile_dir, ignore_errors=True)
+        if sealed_dir is not None:
+            shutil.rmtree(sealed_dir, ignore_errors=True)
 
 
 # The error values LibreOffice writes into a cell whose formula it could not

@@ -43,6 +43,7 @@ from lxml import etree
 
 from .validate import run_soffice_convert
 from .xmlsafe import safe_fromstring
+from .zipguard import read_xml_member
 
 _NS = {
     "draw": "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0",
@@ -190,9 +191,9 @@ def _cm(value: Optional[str]) -> float:
 
 def _read_parts(path: Path) -> tuple[etree._Element, etree._Element]:
     with zipfile.ZipFile(path) as package:
-        content = safe_fromstring(package.read("content.xml"))
+        content = safe_fromstring(read_xml_member(package, "content.xml"))
         try:
-            styles = safe_fromstring(package.read("styles.xml"))
+            styles = safe_fromstring(read_xml_member(package, "styles.xml"))
         except KeyError:
             styles = content
     return content, styles

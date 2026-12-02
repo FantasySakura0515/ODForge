@@ -15,7 +15,7 @@ from odforge.validate import (
 )
 
 
-def test_soffice_gate_isolates_user_installation(tmp_path, monkeypatch):
+def test_soffice_gate_isolates_user_installation(tmp_path, monkeypatch, sample_text_doc):
     # The soffice conversion MUST pass -env:UserInstallation=... so a running
     # desktop LibreOffice instance does not block the headless conversion.
     captured = {}
@@ -27,7 +27,13 @@ def test_soffice_gate_isolates_user_installation(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(validate.subprocess, "run", fake_run)
-    passed, msg = validate._gate_soffice(tmp_path / "d.odt", Path("soffice"))
+    # A real document: what reaches soffice is a sealed copy of it, so there
+    # has to be something to copy.
+    from odforge.render.odt import render_odt
+
+    passed, msg = validate._gate_soffice(
+        render_odt(sample_text_doc, tmp_path / "d.odt"), Path("soffice")
+    )
     assert passed, msg
     env_args = [a for a in captured["cmd"] if str(a).startswith("-env:UserInstallation=")]
     assert env_args, captured["cmd"]
@@ -43,7 +49,7 @@ def test_run_soffice_convert_builds_env_arg(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, "out", "")
 
     monkeypatch.setattr(validate.subprocess, "run", fake_run)
-    proc = run_soffice_convert(Path("soffice"), tmp_path / "s.docx", "odt", tmp_path)
+    proc = run_soffice_convert(Path("soffice"), tmp_path / "s.docx", "odt", tmp_path, trusted=True)
     assert proc.returncode == 0
     assert any(str(a).startswith("-env:UserInstallation=") for a in captured["cmd"])
     assert "odt" in captured["cmd"]
@@ -61,7 +67,7 @@ def test_run_soffice_convert_detaches_stdin(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, "out", "")
 
     monkeypatch.setattr(validate.subprocess, "run", fake_run)
-    run_soffice_convert(Path("soffice"), tmp_path / "s.odp", "pdf", tmp_path)
+    run_soffice_convert(Path("soffice"), tmp_path / "s.odp", "pdf", tmp_path, trusted=True)
     assert captured.get("stdin") == subprocess.DEVNULL
 
 def test_valid_odt_passes(tmp_path, sample_text_doc):
