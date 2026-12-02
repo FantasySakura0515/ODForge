@@ -345,8 +345,14 @@ class Document:
         for key, attr in (("x", "x"), ("y", "y"), ("w", "width"), ("h", "height")):
             if key in op:
                 value = float(op[key])
+                # The floor stops a resize from collapsing an element to nothing.
+                # A hairline rule that is already thinner (0.02 cm dividers are
+                # common) must still be movable: the editor sends the size along
+                # with every move, so only a size that *shrinks* is refused.
                 if key in ("w", "h") and value < 0.05:
-                    raise EditError("寬度和高度至少要 0.05 cm")
+                    current = cm(el.get(q("svg", attr)), 0.0)
+                    if value < current - 0.001:
+                        raise EditError("寬度和高度至少要 0.05 cm")
                 el.set(q("svg", attr), _len(value))
 
     def _text_root(self, el: etree._Element) -> etree._Element:

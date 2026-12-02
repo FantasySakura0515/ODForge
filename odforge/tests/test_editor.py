@@ -713,3 +713,18 @@ def test_parts_validate_and_use_the_deck_style(deck):
         doc.apply([{"op": "add_component", "page": 1, "kind": "rocket"}])
     report = validate_odf(deck, with_soffice=find_soffice() is not None)
     assert report.ok, report.gates
+
+
+def test_a_hairline_rule_can_be_moved_but_not_shrunk_further(deck):
+    # Dragging a card moves everything on it, and the editor sends each element's
+    # size with its new position. The 0.02 cm divider on the cover card used to
+    # fail the minimum-size check, which refused the whole drag.
+    doc = Document(deck)
+    rule = _el(doc.state(), "0/4")
+    assert rule["h"] < 0.05
+    state = doc.apply(
+        [{"op": "geom", "id": "0/4", "x": rule["x"] + 2, "y": rule["y"] + 1, "w": rule["w"], "h": rule["h"]}]
+    )
+    assert _el(state, "0/4")["x"] == pytest.approx(rule["x"] + 2)
+    with pytest.raises(EditError, match="至少要 0.05"):
+        doc.apply([{"op": "geom", "id": "0/4", "h": 0.005}])
